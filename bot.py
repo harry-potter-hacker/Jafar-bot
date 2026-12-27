@@ -90,7 +90,7 @@ async def supabase_get(key: str):
                     if rows and isinstance(rows, list):
                         return rows[0].get("value")
     except Exception as e:
-        print(f"Supabase read warning: {e}")
+        print(f"Supabase read warning: {e}", flush=True)
     return None
 
 
@@ -110,7 +110,7 @@ async def supabase_set(key: str, value: str) -> bool:
             async with sess.post(url, headers=headers, json=payload, timeout=aiohttp.ClientTimeout(total=10)) as r:
                 return r.status in (200, 201, 204)
     except Exception as e:
-        print(f"Supabase write warning: {e}")
+        print(f"Supabase write warning: {e}", flush=True)
         return False
 
 
@@ -479,8 +479,15 @@ async def flush_batch_after_delay(client, uid: int, chat_id: int):
             pass
 
 
-# -------------------- COMMANDS --------------------[span_9](start_span)[span_9](end_span)
-@bot.on_message(filters.command("start") & filters.private & filters.incoming & ~filters.bot)
+# -------------------- DEBUG & COMMANDS --------------------[span_9](start_span)[span_9](end_span)
+@bot.on_message(filters.private & ~filters.bot, group=-1)
+async def debug_incoming(client, message):
+    uid = message.from_user.id if message.from_user else None
+    text = message.text or message.caption or "<media>"
+    print(f"GOT MSG from={uid} text={text!r}", flush=True)
+
+
+@bot.on_message(filters.command("start") & filters.private & ~filters.bot)
 async def start_cmd(client, message):
     if ADMIN_ONLY and ADMIN_ID and message.from_user.id != ADMIN_ID:
         return
@@ -503,7 +510,7 @@ async def start_cmd(client, message):
     )
 
 
-@bot.on_message(filters.command("setspeechmaticskey") & filters.private & filters.incoming & ~filters.bot)
+@bot.on_message(filters.command("setspeechmaticskey") & filters.private & ~filters.bot)
 async def set_sm_key(client, message):
     global SPEECHMATICS_API_KEY
     parts = (message.text or "").split(maxsplit=1)
@@ -515,7 +522,7 @@ async def set_sm_key(client, message):
     await message.reply_text(f"✅ **Speechmatics API Key saved!** ({where})\nAb audio bhejein!")
 
 
-@bot.on_message(filters.command("setregion") & filters.private & filters.incoming & ~filters.bot)
+@bot.on_message(filters.command("setregion") & filters.private & ~filters.bot)
 async def set_region_cmd(client, message):
     global SPEECHMATICS_REGION
     parts = (message.text or "").split(maxsplit=1)
@@ -526,14 +533,14 @@ async def set_region_cmd(client, message):
     await message.reply_text(f"✅ Speechmatics region set to `{SPEECHMATICS_REGION}`.")
 
 
-@bot.on_message(filters.command("setsupabase") & filters.private & filters.incoming & ~filters.bot)
+@bot.on_message(filters.command("setsupabase") & filters.private & ~filters.bot)
 async def set_supabase_cmd(client, message):
     global SUPABASE_URL, SUPABASE_KEY
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2 or "|" not in parts[1]:
         return await message.reply_text(
             "Usage: `/setsupabase https://xxxx.supabase.co|sb_secret_xxxx`\n"
-            "*(Table SQL: `create table if not exists bot_settings (key text primary key, value text);`)*"
+            "*(Table SQL: `create table if not exists bot_settings (key text primary key, value text);`)*[span_10](start_span)[span_11](start_span)"[span_10](end_span)[span_11](end_span)
         )
     u, k = parts[1].split("|", 1)
     SUPABASE_URL = u.strip().rstrip("/")
@@ -544,11 +551,11 @@ async def set_supabase_cmd(client, message):
     await message.reply_text(
         "✅ **Supabase Connected!** Keys ab restart ke baad bhi safe rahengi."
         if ok
-        else "⚠️ Supabase save fail — URL, key aur `bot_settings` table check karein."
+        else "⚠️ Supabase save fail — URL, key aur `bot_settings` table check karein.[span_12](start_span)[span_13](start_span)"[span_12](end_span)[span_13](end_span)
     )
 
 
-@bot.on_message(filters.command("cancel") & filters.private & filters.incoming & ~filters.bot)
+@bot.on_message(filters.command("cancel") & filters.private & ~filters.bot)
 async def cancel_cmd(client, message):
     uid = message.from_user.id
     CANCEL_FLAGS[uid] = True
@@ -559,7 +566,7 @@ async def cancel_cmd(client, message):
     await message.reply_text("🛑 **Batch cancelled!**")
 
 
-@bot.on_message(filters.command("batch") & filters.private & filters.incoming & ~filters.bot)
+@bot.on_message(filters.command("batch") & filters.private & ~filters.bot)
 async def batch_cmd(client, message):
     uid = message.from_user.id
     cur = LANGUAGES[USER_BATCH_LANG[uid]][0] if USER_BATCH_LANG.get(uid) else "OFF"
@@ -583,7 +590,7 @@ async def batch_cmd(client, message):
     await message.reply_text(f"🔢 **Batch Mode:** `{cur}`\nLanguage select karein:", reply_markup=buttons)
 
 
-@bot.on_message((filters.audio | filters.voice | filters.document) & filters.private & filters.incoming & ~filters.bot)
+@bot.on_message((filters.audio | filters.voice | filters.document) & filters.private & ~filters.bot)
 async def handle_audio(client, message):
     if ADMIN_ONLY and ADMIN_ID and message.from_user.id != ADMIN_ID:
         return
@@ -643,6 +650,7 @@ async def handle_audio(client, message):
 
 @bot.on_callback_query()
 async def handle_cb(client, cq):
+    print(f"GOT CB from={cq.from_user.id} data={cq.data!r}", flush=True)
     uid = cq.from_user.id
     data = cq.data or ""
     if data.startswith("cancelbatch|"):
@@ -674,7 +682,7 @@ async def handle_cb(client, cq):
     ACTIVE_TASKS[jid] = asyncio.create_task(run_single_job(client, job, lc, status_msg))
 
 
-# -------------------- RENDER HEALTH SERVER --------------------[span_10](start_span)[span_10](end_span)
+# -------------------- RENDER HEALTH SERVER --------------------[span_14](start_span)[span_14](end_span)
 async def start_health_server():
     from aiohttp import web
 
@@ -690,7 +698,7 @@ async def start_health_server():
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
-    print(f"Health server listening on port {port}")
+    print(f"Health server listening on port {port}", flush=True)
 
 
 async def main():
@@ -701,7 +709,7 @@ async def main():
             if not bot.is_connected:
                 await bot.start()
                 me = await bot.get_me()
-                print(f"Bot 1 LIVE as @{me.username}")
+                print(f"Bot 1 LIVE as @{me.username}", flush=True)
             while bot.is_connected:
                 await asyncio.sleep(20)
                 try:
@@ -709,7 +717,7 @@ async def main():
                 except Exception:
                     break
         except Exception as e:
-            print(f"Disconnected ({e}), 5s me reconnect...")
+            print(f"Disconnected ({e}), 5s me reconnect...", flush=True)
         try:
             if bot.is_connected:
                 await bot.stop()
