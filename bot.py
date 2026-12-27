@@ -298,6 +298,11 @@ def translate_sync(hindi_text: str, lang_code: str) -> str:
 
 
 # -------------------- BOT STATE --------------------[span_8](start_span)[span_8](end_span)
+try:
+    asyncio.get_running_loop()
+except RuntimeError:
+    asyncio.set_event_loop(asyncio.new_event_loop())
+
 bot = Client(
     "bot1_speechmatics_supabase",
     api_id=API_ID,
