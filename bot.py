@@ -1,4 +1,4 @@
-# Bot 1 - Speechmatics + Free Translator + Supabase (NO GPU, NO Azure Card Needed!)
+# Bot 1 - Speechmatics + Free Translator + Supabase (NO GPU, NO Azure Card Needed!)[span_1](start_span)[span_1](end_span)
 import asyncio
 import json
 import os
@@ -19,7 +19,7 @@ try:
 except Exception:
     pass
 
-# ==================== CONFIGURATION ====================
+# ==================== CONFIGURATION ====================[span_2](start_span)[span_2](end_span)
 API_ID = int(os.environ.get("API_ID", "0"))
 API_HASH = os.environ.get("API_HASH", "").strip()
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
@@ -52,10 +52,10 @@ LANGUAGES = {
     "mr": ("Marathi", "mr", "अथर्व देव"),
     "te": ("Telugu", "te", "అథర్వ దేవ్"),
 }
-# =======================================================
+# =======================================================[span_3](start_span)[span_3](end_span)
 
 
-# -------------------- CONFIG PERSISTENCE --------------------
+# -------------------- CONFIG PERSISTENCE --------------------[span_4](start_span)[span_4](end_span)
 def _load_local_cfg() -> dict:
     try:
         if os.path.exists(LOCAL_CFG_PATH):
@@ -131,7 +131,7 @@ async def persist_setting(key: str, value: str) -> bool:
     return await supabase_set(key, value)
 
 
-# -------------------- TEXT HELPERS --------------------
+# -------------------- TEXT HELPERS --------------------[span_5](start_span)[span_5](end_span)
 def safe_filename(name: str) -> str:
     return re.sub(r'[\\/*?:"<>|]', "_", name).strip() or "episode"
 
@@ -206,7 +206,7 @@ def split_chunks(text: str, max_chars: int = TRANSLATE_CHUNK_CHARS):
     return chunks
 
 
-# -------------------- SPEECHMATICS TRANSCRIPTION --------------------
+# -------------------- SPEECHMATICS TRANSCRIPTION --------------------[span_6](start_span)[span_6](end_span)
 async def speechmatics_transcribe(audio_path: str) -> str:
     if not SPEECHMATICS_API_KEY:
         raise RuntimeError("Pehle /setspeechmaticskey AAPKI_KEY bhejein!")
@@ -261,7 +261,7 @@ async def speechmatics_transcribe(audio_path: str) -> str:
             return text
 
 
-# -------------------- FREE TRANSLATION --------------------
+# -------------------- FREE TRANSLATION --------------------[span_7](start_span)[span_7](end_span)
 def translate_sync(hindi_text: str, lang_code: str) -> str:
     if lang_code == "hi":
         return hindi_text.strip()
@@ -297,7 +297,7 @@ def translate_sync(hindi_text: str, lang_code: str) -> str:
     return result
 
 
-# -------------------- BOT STATE --------------------
+# -------------------- BOT STATE --------------------[span_8](start_span)[span_8](end_span)
 bot = Client(
     "bot1_speechmatics_supabase",
     api_id=API_ID,
@@ -474,7 +474,7 @@ async def flush_batch_after_delay(client, uid: int, chat_id: int):
             pass
 
 
-# -------------------- COMMANDS --------------------
+# -------------------- COMMANDS --------------------[span_9](start_span)[span_9](end_span)
 @bot.on_message(filters.command("start") & filters.private & filters.incoming & ~filters.bot)
 async def start_cmd(client, message):
     if ADMIN_ONLY and ADMIN_ID and message.from_user.id != ADMIN_ID:
@@ -669,7 +669,7 @@ async def handle_cb(client, cq):
     ACTIVE_TASKS[jid] = asyncio.create_task(run_single_job(client, job, lc, status_msg))
 
 
-# -------------------- RENDER HEALTH SERVER --------------------
+# -------------------- RENDER HEALTH SERVER --------------------[span_10](start_span)[span_10](end_span)
 async def start_health_server():
     from aiohttp import web
 
@@ -714,8 +714,9 @@ async def main():
 
 
 if __name__ == "__main__":
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
     try:
-        asyncio.get_running_loop()
-        asyncio.create_task(main())
-    except RuntimeError:
-        asyncio.run(main())
+        loop.run_until_complete(main())
+    finally:
+        loop.close()
