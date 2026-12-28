@@ -1,2 +1,2 @@
-aiohttp>=3.9.0
-deep-translator>=1.11.4
+assemblyai
+python-telegram-bot
