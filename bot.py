@@ -4,6 +4,8 @@ import json
 import os
 import tempfile
 import threading
+from collections import defaultdict
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib import error, parse, request
@@ -17,6 +19,21 @@ ALLOWED_USER_ID = int(os.environ["ALLOWED_USER_ID"])
 
 CONFIG_FILE = Path("bot_config.json")
 AAI_LOCK = threading.Lock()
+
+
+@dataclass
+class QueuedFile:
+    file_id: str
+    raw_name: str
+    chat_id: int
+    reply_to_message_id: int
+
+
+BATCH_MODE: dict[int, bool] = defaultdict(bool)
+BATCH_QUEUE: dict[int, list[QueuedFile]] = defaultdict(list)
+ALBUM_BUFFERS: dict[str, list[QueuedFile]] = defaultdict(list)
+ALBUM_TASKS: dict[str, asyncio.Task] = {}
+PROCESSING_LOCK: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
 # --- Render Web Service Health Server ---
@@ -128,8 +145,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/delsb - Supabase config hatayein\n"
         "/setkey <api_key> - AssemblyAI key save karein\n"
         "/keystatus - AssemblyAI key status\n"
-        "/delkey - AssemblyAI key hatayein\n\n"
-        "Uske baad voice note, audio ya video file bhejein — .txt file mil jayegi."
+        "/delkey - AssemblyAI key hatayein\n"
+        "/batch - Batch mode ON/OFF karein\n"
+        "/done - Batch queue ki files transcribe karein\n"
+        "/clearbatch - Batch queue clear karein\n\n"
+        "Single file ya multiple files bhejein — .txt mil jayegi."
     )
 
 
@@ -244,6 +264,28 @@ async def del_key(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text("AssemblyAI key Supabase se delete ho gayi.")
 
 
+async def toggle_batch(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_authorized(update):
+        return
+    uid = update.effective_user.id
+    BATCH_MODE[uid] = not BATCH_MODE[uid]
+    state = "ON" if BATCH_MODE[uid] else "OFF"
+    pending = len(BATCH_QUEUE[uid])
+    await update.message.reply_text(
+        f"Batch mode: {state} (Queue mein {pending} files). "
+        "Files bhej kar /done dabayein."
+    )
+
+
+async def clear_batch(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_authorized(update):
+        return
+    uid = update.effective_user.id
+    count = len(BATCH_QUEUE[uid])
+    BATCH_QUEUE[uid].clear()
+    await update.message.reply_text(f"Batch queue clear ho gayi ({count} files removed).")
+
+
 # --- Transcription (Plain Text, No Speaker Labels) ---
 def _transcribe_file(file_path: str, api_key: str) -> str:
     config = aai.TranscriptionConfig(
@@ -260,24 +302,127 @@ def _transcribe_file(file_path: str, api_key: str) -> str:
     return transcript.text or "(No speech detected)"
 
 
-async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not _is_authorized(update):
-        return
-
+async def _get_user_aai_key(update: Update) -> str | None:
     creds = _get_supabase_creds()
     if not creds:
         await update.message.reply_text("Pehle /setsb <url> <key> set karein.")
-        return
+        return None
 
     user_id = str(update.effective_user.id)
     try:
         api_key = await asyncio.to_thread(_sb_get_key, creds[0], creds[1], user_id)
     except Exception as e:
         await update.message.reply_text(f"Supabase read error: {e}")
-        return
+        return None
 
     if not api_key:
         await update.message.reply_text("Pehle /setkey <api_key> set karein.")
+        return None
+    return api_key
+
+
+async def _process_single_item(
+    context: ContextTypes.DEFAULT_TYPE,
+    item: QueuedFile,
+    api_key: str,
+) -> tuple[str, bool]:
+    base_name = Path(item.raw_name).stem or "transcript"
+    suffix = Path(item.raw_name).suffix or ".ogg"
+    tmp_path = None
+
+    try:
+        tg_file = await context.bot.get_file(item.file_id)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp_path = tmp.name
+        await tg_file.download_to_drive(custom_path=tmp_path)
+
+        text = await asyncio.to_thread(_transcribe_file, tmp_path, api_key)
+
+        out_name = f"{base_name}.txt"
+        txt_bytes = io.BytesIO(text.encode("utf-8"))
+        txt_bytes.name = out_name
+
+        await context.bot.send_document(
+            chat_id=item.chat_id,
+            document=txt_bytes,
+            filename=out_name,
+            caption=f"Transcript ready: {out_name}",
+            reply_to_message_id=item.reply_to_message_id,
+        )
+        return out_name, True
+    except Exception as exc:
+        await context.bot.send_message(
+            chat_id=item.chat_id,
+            text=f"Error ({item.raw_name}): {exc}",
+            reply_to_message_id=item.reply_to_message_id,
+        )
+        return item.raw_name, False
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+async def _run_batch(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    items: list[QueuedFile],
+) -> None:
+    uid = update.effective_user.id
+    async with PROCESSING_LOCK[uid]:
+        api_key = await _get_user_aai_key(update)
+        if not api_key:
+            return
+
+        status_msg = await update.message.reply_text(
+            f"Batch start: {len(items)} files transcribe ho rahi hain..."
+        )
+        ok_count = 0
+        fail_count = 0
+
+        for idx, item in enumerate(items, start=1):
+            await status_msg.edit_text(
+                f"Processing {idx}/{len(items)}: {item.raw_name}"
+            )
+            _, ok = await _process_single_item(context, item, api_key)
+            if ok:
+                ok_count += 1
+            else:
+                fail_count += 1
+
+        await status_msg.edit_text(
+            f"Batch complete! Success: {ok_count}, Failed: {fail_count}"
+        )
+
+
+async def done_batch(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_authorized(update):
+        return
+    uid = update.effective_user.id
+    items = list(BATCH_QUEUE[uid])
+    BATCH_QUEUE[uid].clear()
+    BATCH_MODE[uid] = False
+
+    if not items:
+        await update.message.reply_text("Batch queue khali hai.")
+        return
+
+    await _run_batch(update, context, items)
+
+
+async def _flush_album(
+    album_key: str,
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    await asyncio.sleep(1.5)
+    items = ALBUM_BUFFERS.pop(album_key, [])
+    ALBUM_TASKS.pop(album_key, None)
+    if items:
+        await _run_batch(update, context, items)
+
+
+async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_authorized(update):
         return
 
     msg = update.message
@@ -285,35 +430,45 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not media:
         return
 
-    status_msg = await msg.reply_text("Downloading and transcribing...")
+    uid = update.effective_user.id
     raw_name = getattr(media, "file_name", None) or "voice_note.ogg"
-    base_name = Path(raw_name).stem or "transcript"
-    suffix = Path(raw_name).suffix or ".ogg"
-    tmp_path = None
+    item = QueuedFile(
+        file_id=media.file_id,
+        raw_name=raw_name,
+        chat_id=msg.chat_id,
+        reply_to_message_id=msg.message_id,
+    )
 
-    try:
-        tg_file = await media.get_file()
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp_path = tmp.name
-        await tg_file.download_to_drive(custom_path=tmp_path)
+    # 1) Album / multiple selected files
+    if msg.media_group_id:
+        album_key = f"{uid}:{msg.media_group_id}"
+        ALBUM_BUFFERS[album_key].append(item)
+        if album_key not in ALBUM_TASKS:
+            ALBUM_TASKS[album_key] = asyncio.create_task(
+                _flush_album(album_key, update, context)
+            )
+        return
 
-        text = await asyncio.to_thread(_transcribe_file, tmp_path, api_key)
-
-        txt_bytes = io.BytesIO(text.encode("utf-8"))
-        txt_bytes.name = f"{base_name}.txt"
-
-        await msg.reply_document(
-            document=txt_bytes,
-            filename=f"{base_name}.txt",
-            caption="Transcript ready.",
+    # 2) Explicit /batch mode
+    if BATCH_MODE[uid]:
+        BATCH_QUEUE[uid].append(item)
+        await msg.reply_text(
+            f"Added to batch ({len(BATCH_QUEUE[uid])}): {raw_name}. "
+            "Aur files bhejein ya /done dabayein."
         )
-        await status_msg.delete()
+        return
 
-    except Exception as exc:
-        await status_msg.edit_text(f"Error: {exc}")
-    finally:
-        if tmp_path and os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    # 3) Single file mode
+    async with PROCESSING_LOCK[uid]:
+        api_key = await _get_user_aai_key(update)
+        if not api_key:
+            return
+        status_msg = await msg.reply_text("Downloading and transcribing...")
+        await _process_single_item(context, item, api_key)
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
 
 
 def main() -> None:
@@ -326,6 +481,9 @@ def main() -> None:
     app.add_handler(CommandHandler("setkey", set_key))
     app.add_handler(CommandHandler("keystatus", key_status))
     app.add_handler(CommandHandler("delkey", del_key))
+    app.add_handler(CommandHandler("batch", toggle_batch))
+    app.add_handler(CommandHandler("done", done_batch))
+    app.add_handler(CommandHandler("clearbatch", clear_batch))
     app.add_handler(
         MessageHandler(
             filters.VOICE | filters.AUDIO | filters.VIDEO | filters.Document.ALL,
