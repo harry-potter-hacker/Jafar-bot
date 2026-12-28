@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import os
 import tempfile
@@ -128,7 +129,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/setkey <api_key> - AssemblyAI key save karein\n"
         "/keystatus - AssemblyAI key status\n"
         "/delkey - AssemblyAI key hatayein\n\n"
-        "Uske baad voice note, audio ya video file bhejein."
+        "Uske baad voice note, audio ya video file bhejein — .txt file mil jayegi."
     )
 
 
@@ -243,10 +244,10 @@ async def del_key(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text("AssemblyAI key Supabase se delete ho gayi.")
 
 
-# --- Transcription ---
+# --- Transcription (Plain Text, No Speaker Labels) ---
 def _transcribe_file(file_path: str, api_key: str) -> str:
     config = aai.TranscriptionConfig(
-        speaker_labels=True,
+        speaker_labels=False,
         language_detection=True,
     )
     with AAI_LOCK:
@@ -256,8 +257,6 @@ def _transcribe_file(file_path: str, api_key: str) -> str:
     if transcript.status == aai.TranscriptStatus.error:
         raise RuntimeError(transcript.error or "Transcription failed.")
 
-    if transcript.utterances:
-        return "\n".join(f"Speaker {u.speaker}: {u.text}" for u in transcript.utterances)
     return transcript.text or "(No speech detected)"
 
 
@@ -287,7 +286,9 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     status_msg = await msg.reply_text("Downloading and transcribing...")
-    suffix = Path(getattr(media, "file_name", None) or "audio.ogg").suffix or ".ogg"
+    raw_name = getattr(media, "file_name", None) or "voice_note.ogg"
+    base_name = Path(raw_name).stem or "transcript"
+    suffix = Path(raw_name).suffix or ".ogg"
     tmp_path = None
 
     try:
@@ -298,12 +299,15 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
         text = await asyncio.to_thread(_transcribe_file, tmp_path, api_key)
 
-        for i in range(0, len(text), 4000):
-            chunk = text[i : i + 4000]
-            if i == 0:
-                await status_msg.edit_text(chunk)
-            else:
-                await msg.reply_text(chunk)
+        txt_bytes = io.BytesIO(text.encode("utf-8"))
+        txt_bytes.name = f"{base_name}.txt"
+
+        await msg.reply_document(
+            document=txt_bytes,
+            filename=f"{base_name}.txt",
+            caption="Transcript ready.",
+        )
+        await status_msg.delete()
 
     except Exception as exc:
         await status_msg.edit_text(f"Error: {exc}")
