@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib import error, parse, request
 
@@ -17,6 +18,24 @@ CONFIG_FILE = Path("bot_config.json")
 AAI_LOCK = threading.Lock()
 
 
+# --- Render Web Service Health Server ---
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def log_message(self, format, *args):
+        pass
+
+
+def start_health_server() -> None:
+    port = int(os.environ.get("PORT", "10000"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), HealthHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+# --- Local Config Helpers (Supabase creds) ---
 def _load_config() -> dict:
     if not CONFIG_FILE.exists():
         return {}
@@ -39,6 +58,7 @@ def _mask(value: str) -> str:
     return f"{value[:4]}...{value[-4:]}" if len(value) > 8 else "****"
 
 
+# --- Supabase REST Helpers ---
 def _sb_headers(sb_key: str) -> dict[str, str]:
     return {
         "apikey": sb_key,
@@ -94,6 +114,7 @@ async def _try_delete_message(update: Update) -> None:
         pass
 
 
+# --- Bot Commands ---
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_authorized(update):
         await update.message.reply_text("Unauthorized.")
@@ -106,7 +127,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/delsb - Supabase config hatayein\n"
         "/setkey <api_key> - AssemblyAI key save karein\n"
         "/keystatus - AssemblyAI key status\n"
-        "/delkey - AssemblyAI key hatayein"
+        "/delkey - AssemblyAI key hatayein\n\n"
+        "Uske baad voice note, audio ya video file bhejein."
     )
 
 
@@ -169,7 +191,9 @@ async def set_key(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         await asyncio.to_thread(_sb_upsert_key, creds[0], creds[1], user_id, aai_key)
     except error.HTTPError as e:
-        await update.message.reply_text(f"Supabase error ({e.code}): {e.read().decode('utf-8', 'ignore')}")
+        await update.message.reply_text(
+            f"Supabase error ({e.code}): {e.read().decode('utf-8', 'ignore')}"
+        )
         return
     except Exception as e:
         await update.message.reply_text(f"Error: {e}")
@@ -219,6 +243,7 @@ async def del_key(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text("AssemblyAI key Supabase se delete ho gayi.")
 
 
+# --- Transcription ---
 def _transcribe_file(file_path: str, api_key: str) -> str:
     config = aai.TranscriptionConfig(
         speaker_labels=True,
@@ -288,6 +313,7 @@ async def handle_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 def main() -> None:
+    start_health_server()
     app = ApplicationBuilder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("setsb", set_sb))
@@ -302,7 +328,7 @@ def main() -> None:
             handle_media,
         )
     )
-    app.run_polling()
+    app.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
